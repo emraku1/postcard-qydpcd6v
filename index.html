@@ -92,13 +92,16 @@ async function unpack(name,key,progress=false) {
   } else data=await response.arrayBuffer();
   const algorithm={name:'AES-GCM',iv:data.slice(0,12),additionalData:new TextEncoder().encode(name)};
   const clear=await crypto.subtle.decrypt(algorithm,key,data.slice(12));
-  if('caches' in window && !navigator.serviceWorker?.controller){
+  if('caches' in window && (!navigator.serviceWorker?.controller || name.endsWith('-v3.bin'))){
     caches.open(folder).then(c=>c.put(path,new Response(data))).catch(()=>{});
   }
   return new TextDecoder().decode(clear);
 }
 function extras(frame,key) {
   const doc=frame.contentDocument;
+  unpack('tune-v3.bin',key).then(uri=>{
+    frame.contentWindow.MailAudio.setTrack(uri);
+  }).catch(()=>{});
   unpack('paper-v2.bin',key).then(uri=>{
     doc.querySelector('#panels').setAttribute('href',uri);
   }).catch(()=>{});
@@ -132,15 +135,16 @@ async function openLetter(value) {
   statusLine.textContent='正在取信…';
   let html;
   try{
-    html=await unpack('post-v2.bin',key,true);
+    html=await unpack('post-v3.bin',key,true);
   }catch(e){
     if(e.name==='OperationError')return ask('没有打开这封信，请检查完整链接再试一次。');
     return ask('暂时取不到信，请检查网络，再打开一次专属链接。');
   }
   input.value='';
   if(code)deviceKey(key).then(()=>history.replaceState(null,'',address)).catch(()=>{});
-  if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
+  if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).catch(()=>{});
   const frame=document.createElement('iframe');
+  frame.allow='autoplay';
   frame.title='口袋邮局';
   frame.referrerPolicy='no-referrer';
   frame.addEventListener('load',()=>extras(frame,key),{once:true});
