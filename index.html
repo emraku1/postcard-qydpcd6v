@@ -21,6 +21,7 @@ form{margin-top:18px}
 input,button{font:inherit;width:100%;padding:12px 14px;border-radius:14px;background:#fffef9;border:1px solid #cfac87;color:inherit}
 button{margin-top:12px;cursor:pointer;background:#c44335;border:1px solid #913128;color:white;font-weight:bold}
 button:disabled{opacity:.6}
+progress{margin-top:14px;accent-color:#c44335;width:75%;height:9px}
 #content{position:fixed;inset:env(safe-area-inset-top,0) env(safe-area-inset-right,0) env(safe-area-inset-bottom,0) env(safe-area-inset-left,0)}
 iframe{display:block;border:0;width:100%;height:100%}
 [hidden]{display:none}
@@ -32,6 +33,7 @@ iframe{display:block;border:0;width:100%;height:100%}
 <img src="./envelope.svg" width="85" height="85" alt="">
 <h1>有一封信等你拆</h1>
 <p id="status" role="status">正在取信…</p>
+<progress hidden max="100"></progress>
 <form hidden autocomplete="off">
   <input type="password" required spellcheck="false" placeholder="粘贴收到的完整链接" aria-label="专属链接或取信码" autocapitalize="off" autocomplete="off">
   <button>拆开看看</button>
@@ -45,7 +47,7 @@ const form=document.querySelector('form'), input=form.querySelector('input');
 const statusLine=document.querySelector('#status');
 const address=new URL('./',location.href).href;
 const folder='pocket-mail-1:'+address;
-const packet=new URL('parcel.bin',address).href;
+const meter=document.querySelector('progress');
 
 // Remember a non-exportable device key only after opening the envelope successfully.
 function deviceKey(key) {
@@ -63,8 +65,53 @@ function deviceKey(key) {
   });
 }
 function ask(text) {
+  meter.hidden=true;
   form.hidden=false;
   statusLine.textContent=text;
+}
+async function unpack(name,key,progress=false) {
+  const path=new URL(name,address).href;
+  const response=await fetch(path,{referrerPolicy:'no-referrer'});
+  if(!response.ok)throw Error('network');
+  let data;
+  const length=Number(response.headers.get('content-length'));
+  if(progress&&length&&response.body?.getReader) {
+    const reader=response.body.getReader(), chunks=[];
+    let received=0;
+    meter.hidden=false;
+    meter.value=0;
+    for(;;){
+      const {value,done}=await reader.read();
+      if(done)break;
+      received+=value.byteLength;
+      meter.value=100*received/length;
+      statusLine.textContent='正在取信 · '+Math.floor(meter.value)+'%';
+      chunks.push(value);
+    }
+    data=await new Blob(chunks).arrayBuffer();
+  } else data=await response.arrayBuffer();
+  const algorithm={name:'AES-GCM',iv:data.slice(0,12),additionalData:new TextEncoder().encode(name)};
+  const clear=await crypto.subtle.decrypt(algorithm,key,data.slice(12));
+  if('caches' in window && !navigator.serviceWorker?.controller){
+    caches.open(folder).then(c=>c.put(path,new Response(data))).catch(()=>{});
+  }
+  return new TextDecoder().decode(clear);
+}
+function extras(frame,key) {
+  const doc=frame.contentDocument;
+  unpack('paper-v2.bin',key).then(uri=>{
+    doc.querySelector('#panels').setAttribute('href',uri);
+  }).catch(()=>{});
+  if(!matchMedia('(prefers-reduced-motion: reduce)').matches){
+    unpack('motion-v2.bin',key).then(json=>{
+      const images=JSON.parse(json);
+      for(const root of [doc.querySelector('#stickers').content,doc]){
+        root.querySelectorAll('img[data-pose]').forEach(img=>{
+          if(images[img.dataset.pose])img.src=images[img.dataset.pose];
+        });
+      }
+    }).catch(()=>{});
+  }
 }
 async function openLetter(value) {
   if(!window.isSecureContext || !window.crypto?.subtle) {
@@ -83,26 +130,20 @@ async function openLetter(value) {
   }
   form.hidden=true;
   statusLine.textContent='正在取信…';
-  let data;
-  try {
-    const response=await fetch(packet,{referrerPolicy:'no-referrer'});
-    if(!response.ok)throw Error();
-    data=await response.arrayBuffer();
-  }catch{return ask('暂时取不到信，请检查网络，再打开一次专属链接。')}
   let html;
   try{
-    const clear=await crypto.subtle.decrypt({name:'AES-GCM',iv:data.slice(0,12)},key,data.slice(12));
-    html=new TextDecoder().decode(clear);
-  }catch{return ask('没能打开这封信，请检查完整链接再试一次。')}
+    html=await unpack('post-v2.bin',key,true);
+  }catch(e){
+    if(e.name==='OperationError')return ask('没有打开这封信，请检查完整链接再试一次。');
+    return ask('暂时取不到信，请检查网络，再打开一次专属链接。');
+  }
   input.value='';
   if(code)deviceKey(key).then(()=>history.replaceState(null,'',address)).catch(()=>{});
-  if('serviceWorker' in navigator && 'caches' in window) {
-    caches.open(folder).then(c=>c.put(packet,new Response(data))).then(()=>
-      navigator.serviceWorker.register('./sw.js')).catch(()=>{});
-  }
+  if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
   const frame=document.createElement('iframe');
   frame.title='口袋邮局';
   frame.referrerPolicy='no-referrer';
+  frame.addEventListener('load',()=>extras(frame,key),{once:true});
   frame.srcdoc=html;
   document.querySelector('main').hidden=true;
   const host=document.querySelector('#content');
