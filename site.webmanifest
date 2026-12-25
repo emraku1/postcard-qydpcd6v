@@ -1,0 +1,6 @@
+{
+  "name": "口袋邮局", "short_name": "口袋邮局",
+  "start_url": "./", "scope": "./", "display": "standalone",
+  "theme_color": "#fff4db", "background_color": "#fff4db",
+  "icons": [{"src":"./envelope.svg","sizes":"any","type":"image/svg+xml"}]
+}

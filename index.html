@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#fff4db">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow,noarchive">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>口袋邮局</title>
+<link rel="icon" href="./envelope.svg">
+<link rel="manifest" href="./site.webmanifest">
+<style>
+*{box-sizing:border-box}
+html{font-family:ui-rounded,"PingFang SC","Microsoft YaHei",sans-serif;color:#643928;background:#fff4db}
+body{margin:0;background-color:#fae7ce;background-image:linear-gradient(90deg,#fffbeb55 50%,transparent 0),linear-gradient(#fffbeb55 50%,transparent 0);background-size:32px 32px}
+main{min-height:100vh;min-height:100svh;display:grid;place-items:center;padding:18px}
+section{width:min(100%,360px);border:2px solid #c88960;outline:1px dashed #e2b489;outline-offset:-9px;border-radius:28px;background:#fffaf0;box-shadow:0 5px #c38456,0 12px 22px #82481e22;padding:30px 24px;text-align:center}
+h1{font-size:24px;margin:8px auto 12px}p{font-size:16px;line-height:1.6;margin:0;color:#74462e}
+form{margin-top:18px}
+input,button{font:inherit;width:100%;padding:12px 14px;border-radius:14px;background:#fffef9;border:1px solid #cfac87;color:inherit}
+button{margin-top:12px;cursor:pointer;background:#c44335;border:1px solid #913128;color:white;font-weight:bold}
+button:disabled{opacity:.6}
+#content{position:fixed;inset:env(safe-area-inset-top,0) env(safe-area-inset-right,0) env(safe-area-inset-bottom,0) env(safe-area-inset-left,0)}
+iframe{display:block;border:0;width:100%;height:100%}
+[hidden]{display:none}
+</style>
+</head>
+<body>
+<main>
+<section>
+<img src="./envelope.svg" width="85" height="85" alt="">
+<h1>有一封信等你拆</h1>
+<p id="status" role="status">正在取信…</p>
+<form hidden autocomplete="off">
+  <input type="password" required spellcheck="false" placeholder="粘贴收到的完整链接" aria-label="专属链接或取信码" autocapitalize="off" autocomplete="off">
+  <button>拆开看看</button>
+</form>
+</section>
+</main>
+<div hidden id="content"></div>
+<script>
+'use strict';
+const form=document.querySelector('form'), input=form.querySelector('input');
+const statusLine=document.querySelector('#status');
+const address=new URL('./',location.href).href;
+const folder='pocket-mail-1:'+address;
+const packet=new URL('parcel.bin',address).href;
+
+// Remember a non-exportable device key only after opening the envelope successfully.
+function deviceKey(key) {
+  return new Promise((resolve,reject)=>{
+    const db=indexedDB.open(folder,1);
+    db.onupgradeneeded=()=>db.result.createObjectStore('local');
+    db.onerror=db.onblocked=()=>reject();
+    db.onsuccess=()=>{
+      const tx=db.result.transaction('local',key?'readwrite':'readonly');
+      const store=tx.objectStore('local');
+      const op=key?store.put(key,'letter'):store.get('letter');
+      tx.oncomplete=()=>{db.result.close();resolve(op.result)};
+      tx.onabort=()=>{db.result.close();reject()};
+    };
+  });
+}
+function ask(text) {
+  form.hidden=false;
+  statusLine.textContent=text;
+}
+async function openLetter(value) {
+  if(!window.isSecureContext || !window.crypto?.subtle) {
+    ask('请在Safari中用HTTPS打开专属链接。');
+    return;
+  }
+  const code=value.trim().split('#').pop();
+  let key;
+  if(code){
+    if(!/^[a-zA-Z0-9_-]{43}$/.test(code))return ask('链接不完整，请复制整条链接，包含井号后面的部分。');
+    const raw=Uint8Array.from(atob(code.replace(/-/g,'+').replace(/_/g,'/')+'='),c=>c.charCodeAt(0));
+    key=await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['decrypt']);
+  }else{
+    key=await deviceKey().catch(()=>null);
+    if(!key)return ask('请从收到的专属链接进入，或在下面粘贴完整链接。');
+  }
+  form.hidden=true;
+  statusLine.textContent='正在取信…';
+  let data;
+  try {
+    const response=await fetch(packet,{referrerPolicy:'no-referrer'});
+    if(!response.ok)throw Error();
+    data=await response.arrayBuffer();
+  }catch{return ask('暂时取不到信，请检查网络，再打开一次专属链接。')}
+  let html;
+  try{
+    const clear=await crypto.subtle.decrypt({name:'AES-GCM',iv:data.slice(0,12)},key,data.slice(12));
+    html=new TextDecoder().decode(clear);
+  }catch{return ask('没能打开这封信，请检查完整链接再试一次。')}
+  input.value='';
+  if(code)deviceKey(key).then(()=>history.replaceState(null,'',address)).catch(()=>{});
+  if('serviceWorker' in navigator && 'caches' in window) {
+    caches.open(folder).then(c=>c.put(packet,new Response(data))).then(()=>
+      navigator.serviceWorker.register('./sw.js')).catch(()=>{});
+  }
+  const frame=document.createElement('iframe');
+  frame.title='口袋邮局';
+  frame.referrerPolicy='no-referrer';
+  frame.srcdoc=html;
+  document.querySelector('main').hidden=true;
+  const host=document.querySelector('#content');
+  host.hidden=false;
+  host.replaceChildren(frame);
+}
+function enter(url){
+  openLetter(url).catch(()=>ask('暂时无法打开，请用Safari重试。'));
+}
+form.addEventListener('submit',e=>{e.preventDefault();enter(input.value)});
+window.addEventListener('hashchange',()=>enter(location.hash));
+enter(location.hash);
+</script>
+</body></html>
